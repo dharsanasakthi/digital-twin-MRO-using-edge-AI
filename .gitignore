@@ -21,3 +21,10 @@ outputs/figures/*.jpeg
 node_modules/
 frontend/node_modules/
 backend/node_modules/
+# Build output
+frontend/dist/
+
+# Generated ML outputs
+outputs/data/
+outputs/evaluation/
+outputs/models/
