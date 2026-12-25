@@ -1,0 +1,5 @@
+Baseline LSTM evaluation summary
+MAE: 4.457733
+RMSE: 6.034144
+Validation samples: 3547
+Model path: C:\Users\DAKSHITHA S\Documents\DigitalTwin\outputs\models\baseline_lstm_model.keras

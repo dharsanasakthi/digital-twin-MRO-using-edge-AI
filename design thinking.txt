@@ -1,0 +1,1636 @@
+AIRCRAFT DIGITAL TWIN
+Senior Engineer Onboarding Guide
+Source reviewed: current files in this workspace
+
+===============================================================================
+HOW TO READ THIS GUIDE
+===============================================================================
+
+This guide explains the code that is present in the workspace, not an
+assumption about a future or ideal implementation. File references are
+project-relative and line numbers refer to the current files reviewed for this
+guide. Notebook sections are referred to by their Markdown headings because
+notebooks are JSON documents rather than ordinary Python source files.
+
+Important current-state facts:
+
+1. The repository has an offline NASA C-MAPSS training workflow and a
+   separately running React/FastAPI application.
+2. The offline training data is not loaded by the React app when the user
+   presses Predict. The API's current input source is backend/sensor_simulator.py.
+3. The React prediction hook calls the real POST /predict endpoint, but then
+   passes the returned object through frontend/src/simulations/engineSimulation.js.
+   simulateEnginePrediction replaces several prediction values and all sensor
+   values with randomly generated UI simulation values. As a result, the
+   displayed RUL, condition, risk, recommendation, confidence, and charts are
+   not a direct display of the numerical inference response from TensorFlow.
+4. preprocessing/scale_features.py is an empty, zero-line file. Scaled CSVs and
+   outputs/models/scaler.pkl exist, but the current workspace does not contain
+   source code in that file explaining how those scaled artifacts were made.
+5. frontend/src/App.jsx currently defines and mounts the six routed pages.
+   frontend/src/pages/DashboardPage.jsx is an older, separate dashboard
+   implementation and is not mounted by the current App.jsx routes.
+6. README.md describes an earlier, largely planned project state. The files and
+   generated model/results now present go beyond that README description.
+
+===============================================================================
+PART 1 - PROJECT OVERVIEW
+===============================================================================
+
+WHAT THE PROJECT IS
+
+This is a software-based aircraft-engine predictive-maintenance demonstration.
+It combines:
+
+- NASA C-MAPSS turbofan engine degradation data for offline model development.
+- A preprocessing and sequence-building workflow.
+- A TensorFlow/Keras LSTM regression model intended to estimate Remaining
+  Useful Life (RUL).
+- A FastAPI service that loads the saved model and scaler and provides a
+  prediction endpoint.
+- A React single-page web application with Dashboard, Digital Twin, Live
+  Telemetry, AI Prediction, Maintenance, and Settings screens.
+
+The phrase "digital twin" here refers to a software visualization and state
+summary for a selected aircraft/engine. The current UI shows a simplified SVG
+aircraft with two selectable engine illustrations and modeled sensor values.
+It is a demonstration UI, not a connection to a real aircraft, airline fleet,
+maintenance database, or live aircraft data bus.
+
+PROBLEM IT ADDRESSES
+
+An engine's sensor values change as it operates and degrades. A maintenance
+team wants an estimate of how many operating cycles remain before a maintenance
+threshold or failure state. The project demonstrates a full conceptual path:
+
+raw engine-cycle measurements
+  -> supervised RUL labels
+  -> time-windowed sensor sequences
+  -> an LSTM model
+  -> an HTTP prediction service
+  -> a visual status and maintenance recommendation
+
+WHO WOULD USE IT
+
+The intended audience is represented by:
+
+- A maintenance engineer reviewing condition, remaining life, and recommended
+  action.
+- A fleet or operations controller reviewing high-level aircraft status.
+- A data scientist or ML engineer preparing and evaluating the C-MAPSS model.
+- A developer operating the frontend and backend services.
+
+Those are intended roles inferred from the features and documentation. There
+is no authentication, role management, multi-tenant fleet store, or user
+database in the inspected source.
+
+USER WORKFLOW FROM APPLICATION OPEN TO PREDICTION
+
+1. Start the frontend with npm run dev from the frontend directory, or start
+   both services with the project launcher.
+2. Open http://localhost:5173. Vite serves frontend/index.html and the React
+   entrypoint loads.
+3. The current route is "/" and React Router renders the Dashboard page inside
+   the fixed left-sidebar layout.
+4. The Dashboard starts with summary cards. It does not call the backend on
+   initial load.
+5. The user may navigate to another section using the sidebar.
+6. The user clicks Predict on Dashboard or AI Prediction.
+7. The page handler calls the shared runPrediction function from the
+   usePrediction hook.
+8. predictionService.js uses Axios to POST to http://127.0.0.1:8000/predict.
+   The current button passes no sensor data, so the HTTP request has no JSON
+   payload. The backend therefore generates a 30-cycle sensor sequence.
+9. The backend scales that sequence and calls the loaded Keras model.
+10. The backend responds with a predicted RUL, status, risk band, text
+    recommendation, and the sensor sequence it used.
+11. The frontend simulation helper then creates a different random condition,
+    RUL, recommendation, confidence, failure probability, and sensor sequence.
+    It spreads the API object first and overwrites these fields.
+12. The hook stores that resulting object in React state. Dashboard cards,
+    Digital Twin readings, telemetry charts, AI assessment, and maintenance
+    text consume this shared state when their routes render.
+
+TECHNOLOGIES AND THEIR PRESENT ROLE
+
+- Python: data ingestion, preprocessing, model training, model loading, and
+  HTTP backend implementation.
+- pandas: tabular C-MAPSS ingestion, cleaning, labeling, and saved CSV handling.
+- NumPy: model input arrays, sequence arrays, sensor simulation, and reshaping.
+- scikit-learn: StandardScaler artifact use in backend inference and
+  train_test_split in training.
+- TensorFlow/Keras: LSTM model definition, training, persistence, loading, and
+  inference.
+- FastAPI: Python HTTP API and endpoint/request-response schema integration.
+- Pydantic: validation of the optional sensor_data request and the response
+  schema.
+- Uvicorn: ASGI server that runs the FastAPI application.
+- React: component-based browser UI.
+- React Router: six URL-addressable frontend pages and sidebar navigation.
+- Axios: frontend prediction POST request and JSON response handling.
+- Recharts: telemetry line charts.
+- Vite and @vitejs/plugin-react: frontend development server, React transform,
+  and production bundling.
+- Jupyter notebooks: exploration, sequence inspection, model training, and
+  evaluation in interactive cells.
+- Matplotlib and Plotly: visualizations used by the notebook/model-analysis
+  workflow and listed in the root Python requirements.
+- pickle: Python training history and fitted scaler persistence.
+
+These are technologies selected by the code as it stands. The project does
+not contain a separate architecture decision record explaining the original
+selection rationale.
+
+===============================================================================
+PART 2 - PROJECT STRUCTURE
+===============================================================================
+
+TOP-LEVEL TREE
+
+DigitalTwin/
+|-- .gitignore
+|-- README.md
+|-- main.py
+|-- requirements.txt
+|-- start_project.bat
+|-- start_project.py
+|-- train_baseline.py
+|-- .vscode/
+|   `-- settings.json
+|-- backend/
+|   |-- __init__.py
+|   |-- app.py
+|   |-- model_loader.py
+|   |-- requirements.txt
+|   |-- routes.py
+|   |-- schemas.py
+|   `-- sensor_simulator.py
+|-- dataset/
+|   `-- processed/
+|       |-- test_clean.csv
+|       |-- test_scaled.csv
+|       |-- train_clean.csv
+|       |-- train_scaled.csv
+|       `-- train_with_rul.csv
+|-- evaluation/                 (empty in the inspected workspace)
+|-- frontend/
+|   |-- index.html
+|   |-- package.json
+|   |-- package-lock.json
+|   |-- vite.config.js
+|   `-- src/
+|       |-- App.jsx
+|       |-- main.jsx
+|       |-- styles.css
+|       |-- api/client.js
+|       |-- components/
+|       |-- hooks/usePrediction.js
+|       |-- pages/DashboardPage.jsx
+|       |-- services/predictionService.js
+|       `-- simulations/
+|-- models/                     (empty in the inspected workspace)
+|-- MRO dataset/CMaps/
+|   |-- Damage Propagation Modeling.pdf
+|   |-- RUL_FD001.txt through RUL_FD004.txt
+|   |-- test_FD001.txt through test_FD004.txt
+|   |-- train_FD001.txt through train_FD004.txt
+|   |-- readme.txt
+|   `-- x.txt
+|-- notebooks/
+|   |-- Baseline_LSTM_Training.ipynb
+|   |-- EDA.ipynb
+|   |-- Model_Evaluation.ipynb
+|   `-- Sequence_Inspection.ipynb
+|-- outputs/
+|   |-- data/
+|   |-- evaluation/
+|   |-- models/
+|   `-- reports/
+|-- preprocessing/
+|   |-- clean_data.py
+|   |-- create_sequences.py
+|   |-- generate_rul.py
+|   |-- load_dataset.py
+|   `-- scale_features.py     (empty file)
+|-- utils/                       (empty in the inspected workspace)
+|-- .venv/ and .venv312/         (local Python environments)
+`-- node_modules / frontend build and caches may be generated locally
+
+ROOT FILES
+
+README.md
+- Purpose: high-level project description.
+- It describes the intended C-MAPSS RUL workflow and repository organization.
+- Its "Stage of Development" says the repository contains structure and
+  documentation only. That statement is outdated relative to the actual model,
+  data artifacts, backend, and frontend in the inspected workspace.
+- The README's sample tree also differs from the current actual tree.
+
+main.py
+- Contains a typed main() placeholder that only executes pass.
+- It does not orchestrate data loading, preprocessing, training, or deployment.
+- The actual executable tasks are separate scripts and the Uvicorn command.
+
+requirements.txt (root)
+- Lists pandas, numpy, matplotlib, scikit-learn, plotly, joblib, and jupyter.
+- These are general project/data-science dependencies.
+- It does not list the FastAPI service dependencies or TensorFlow; those are
+  listed in backend/requirements.txt.
+
+train_baseline.py
+- Executable training script.
+- Loads outputs/data/X_train.npy and y_train.npy.
+- Splits generated sequences into training and validation portions.
+- Builds and fits the LSTM.
+- Saves outputs/models/baseline_lstm_model.keras,
+  outputs/models/lstm_training_history.pkl, and validation NumPy arrays.
+- It does not create X_train.npy or fit/save scaler.pkl.
+- Main sections: array loading/split lines 11-22, model definition lines 27-35,
+  fit lines 46-54, saved artifacts lines 56-62.
+
+start_project.bat
+- Windows wrapper that changes directory to its own location and runs
+  python start_project.py.
+- It expects the Windows Python launcher command to be available.
+
+start_project.py
+- Convenience launcher for the application.
+- Constants set backend port 8000, frontend port 5173, and their URLs
+  (lines 9-14).
+- On Windows it looks up port processes with netstat and tries to stop them
+  (lines 20-57), starts each service in a new PowerShell window (lines 90-110),
+  waits for HTTP responses (lines 60-78), opens the frontend URL (lines 80-88
+  and 137-141), then waits until Ctrl+C (lines 143-147).
+- Backend command is explicitly built from .venv312/Scripts/python.exe and
+  runs uvicorn backend.app:app --reload (line 128).
+- Frontend command is npm run dev, with frontend/ as its working directory
+  (lines 126-129).
+- The launcher is separate from running either service manually.
+
+.gitignore
+- Excludes Python cache files, virtual environments, notebook checkpoints,
+  .env, logs, and selected generated outputs.
+- It ignores outputs/models/*.pkl, including history/scaler pickle files if
+  they are not otherwise force-added.
+- It does not define project behavior at runtime.
+
+package-lock.json at project root
+- Tiny npm lockfile with an empty packages object in this workspace.
+- The real frontend dependency manifest and lockfile are under frontend/.
+
+.vscode/settings.json
+- Configures VS Code's default Python interpreter as .venv312/Scripts/python.exe
+  and asks the Python extension to activate the environment in terminals.
+- This affects editor/terminal convenience, not API runtime logic.
+
+FOLDERS AND IMPORTANT FILES
+
+backend/
+- FastAPI service source.
+- __init__.py marks backend as an importable Python package.
+- app.py constructs FastAPI, CORS middleware, startup loading, and router include.
+- routes.py provides GET /, GET /health, POST /predict, and health classification.
+- schemas.py defines Pydantic request/response data shapes and input checks.
+- model_loader.py caches the Keras model and fitted scaler in module globals.
+- sensor_simulator.py is the backend's current generated-data source.
+- requirements.txt pins FastAPI, Uvicorn, Pydantic, TensorFlow, NumPy, and
+  scikit-learn versions used by the service.
+- __pycache__ files, if present, are Python-generated bytecode cache, not source.
+
+dataset/
+- Stores processed CSV outputs; no dataset/CMAPSS raw folder exists in this
+  inspected copy.
+- The raw reader falls back to MRO dataset/CMaps.
+- train_clean.csv: 20,631 rows and 20 columns, including engine/cycle, three
+  operating settings, and the 15 retained sensors.
+- test_clean.csv: 13,096 rows with the same 20-column feature layout.
+- train_with_rul.csv: training cleaned table plus the RUL target (21 columns).
+- train_scaled.csv: scaled training artifact with 21 columns, including RUL.
+- test_scaled.csv: scaled test artifact with 20 columns and no RUL column.
+- Files are outputs of the preprocessing workflow, not live API input files.
+
+MRO dataset/CMaps/
+- Contains the NASA C-MAPSS family of raw train, test, and RUL files for FD001
+  through FD004, plus a dataset readme, a damage-propagation PDF, and x.txt.
+- preprocessing/load_dataset.py explicitly searches this folder as its fallback
+  source for requested dataset filenames.
+- The implemented preprocessing script main functions focus on FD001. Presence
+  of FD002-FD004 files does not mean they are currently included in this
+  training script's pipeline.
+
+preprocessing/
+- load_dataset.py: whitespace-separated C-MAPSS file reader and inspection
+  utilities (column definitions lines 19-28; file discovery lines 31-52; data
+  reader lines 55-98; inspection entrypoint lines 200-209).
+- clean_data.py: removes six EDA-identified constant sensors and writes cleaned
+  train/test CSVs. The sensor list is lines 27-34; removal is lines 49-81;
+  paired workflow is lines 121-148; script entrypoint is lines 151 onward.
+- generate_rul.py: creates a supervised RUL label for each training row using
+  max cycle for the engine minus current cycle. Core formula is lines 71-84;
+  loads train_clean.csv and writes train_with_rul.csv in main, lines 111 onward.
+- scale_features.py: empty, zero-line file in this workspace. It does not
+  currently provide executable scaling logic despite scaled artifacts existing.
+- create_sequences.py: expects train_scaled.csv, chooses operational-setting and
+  sensor columns (excluding engine_id/cycle/RUL), creates 30-cycle windows and
+  saves X_train.npy/y_train.npy (lines 31-32, 69-124, 149-164).
+
+notebooks/
+- EDA.ipynb: exploration of FD001 engine cycles, sensor distributions,
+  boxplots, correlation, operating settings, sensor trajectories, variance, and
+  sensor-quality recommendations.
+- Sequence_Inspection.ipynb: loads X/y sequences, inspects examples and target
+  distribution, plots a representative trend, and checks array integrity.
+- Baseline_LSTM_Training.ipynb: notebook-based training/validation/model
+  evaluation and saving flow. This overlaps conceptually with train_baseline.py.
+- Model_Evaluation.ipynb: loads saved model and validation arrays, generates
+  metrics, result tables and visualizations, and writes evaluation artifacts.
+- These are interactive notebooks, not automatically run by the web app.
+
+outputs/
+- data/: X_train.npy, y_train.npy are generated training examples/targets;
+  X_val.npy, y_val.npy are the validation split saved during model training.
+- models/: baseline_lstm_model.keras is the trained model; scaler.pkl is the
+  fitted feature scaler used by inference; lstm_training_history.pkl is the
+  saved epoch history. Runtime model/scaler paths are fixed in
+  backend/model_loader.py lines 17-18.
+- evaluation/: evaluation_metrics.csv, prediction_results.csv,
+  best_predictions.csv, worst_predictions.csv, summary.txt, and PNG figures for
+  actual-vs-predicted values, errors, engine trend, and training history.
+- reports/: Baseline_LSTM_Results_Summary.md describes the intended workflow
+  and limitations. Its metric table says values are to be filled, while
+  outputs/evaluation/summary.txt has concrete MAE/RMSE values. The two files
+  are not fully synchronized.
+
+frontend/
+- package.json: npm scripts and React/Vite/Axios/Router/Recharts dependencies.
+- package-lock.json: resolved dependency versions for repeatable npm installs.
+- vite.config.js: React plugin, development server host 0.0.0.0, port 5173.
+- index.html: browser entry page, root div, and module script for /src/main.jsx.
+- src/main.jsx: mounts React App under React.StrictMode and imports styles.
+- src/App.jsx: current router, persistent sidebar, shared prediction context,
+  and all six current page components.
+- src/styles.css: aviation-style visual system, sidebar/cards, page layouts, and
+  responsive breakpoints.
+- src/api/client.js: Axios client at http://127.0.0.1:8000 with a 20-second
+  timeout and JSON content-type.
+- src/services/predictionService.js: validates/normalizes optional sensor
+  payload shapes and posts to /predict.
+- src/hooks/usePrediction.js: shared loading/error/prediction state and
+  orchestration of the service and client simulation.
+- src/simulations/engineSimulation.js: browser-side random status, RUL,
+  confidence, failure probability, recommendation, and 30x18 sensor values.
+- src/simulations/operationsData.js: old dashboard's randomized fleet, flight,
+  operations feed, maintenance history, analytics, and aircraft info builders.
+- src/components/AircraftDigitalTwinPanel.jsx: SVG aircraft/engine view and
+  engine detail metrics; currently used by DigitalTwinPage.
+- src/components/TrendChart.jsx: Recharts line-chart card; currently used by
+  LiveTelemetryPage.
+- src/pages/DashboardPage.jsx: old monolithic dashboard page. It imports the
+  older dashboard cards and operations generator but is not mounted by the
+  current App.jsx.
+- src/components/AircraftInfoCard.jsx: old aircraft details card.
+- src/components/DigitalTwinStatusCard.jsx: old system status card.
+- src/components/HealthGauge.jsx: old RUL gauge.
+- src/components/MetricCard.jsx: old metric card; distinct from the inline
+  MetricCard in App.jsx.
+- src/components/RecommendationCard.jsx: old recommendation panel.
+- src/components/SensorValueCard.jsx: old sensor summary card.
+- src/components/StatusBar.jsx: old percentage/progress bar.
+- These legacy components remain in the source tree; no code in current App.jsx
+  imports them other than the two currently reused chart/twin components.
+
+models/, evaluation/, utils/
+- These directories exist but are empty in the inspected workspace. Do not
+  confuse them with outputs/models and outputs/evaluation, which contain actual
+  files.
+
+===============================================================================
+PART 3 - FRONTEND FLOW
+===============================================================================
+
+START COMMAND
+
+Run npm run dev from frontend/.
+
+frontend/package.json maps "dev" to "vite". Vite reads vite.config.js, runs the
+React plugin, and serves the frontend on port 5173. The browser requests
+frontend/index.html; the page contains <div id="root"> and loads /src/main.jsx.
+
+main.jsx
+
+frontend/src/main.jsx imports React, ReactDOM, App, and styles.css. It calls
+ReactDOM.createRoot(document.getElementById('root')).render(...) and wraps App
+in React.StrictMode. The root element is the one declared in index.html.
+
+StrictMode is a development check; React may mount effects more than once in
+development. For example, the Settings page's health request can be initiated
+more than once during a development mount. This is separate from production
+prediction behavior.
+
+App.jsx AND ROUTING
+
+App.jsx wraps AppLayout in BrowserRouter (lines 336-338). AppLayout:
+
+- Calls usePrediction once (lines 304-307).
+- Creates lastSync state.
+- Publishes prediction state and setters through PredictionContext.
+- Renders the fixed left sidebar and a Routes block.
+- Maps route paths to page components at lines 320-327.
+- Unknown routes are redirected to "/".
+
+Current routes:
+
+  /             DashboardPage (function in App.jsx)
+  /digital-twin DigitalTwinPage
+  /telemetry    TelemetryPage
+  /prediction   PredictionPage
+  /maintenance  MaintenancePage
+  /settings     SettingsPage
+
+The page functions live in App.jsx itself rather than in individual files in the
+pages/ directory. The old frontend/src/pages/DashboardPage.jsx file is not the
+current Dashboard route.
+
+SHARED DATA HELPERS IN App.jsx
+
+- getLatestSensors(prediction), lines 21-35: reads the final row of
+  prediction.sensor_data[0] and maps selected feature indexes into named values.
+- makeTrendData(prediction), lines 37-49: maps each sensor row into a chart
+  record with cycle number and seven named measurement fields.
+- PageHeading, StateBanner, StatusBadge, and the inline MetricCard are small
+  presentational helpers.
+- useAppPrediction reads the context and gives each route access to the shared
+  prediction, loading, error, and last-sync values.
+
+PAGE-BY-PAGE
+
+1. DASHBOARD - DashboardPage in App.jsx lines 91-124
+
+Purpose:
+- Aircraft/engine summary, not a chart/table/telemetry screen.
+
+On route entry:
+- Reads loading, error, prediction, runPrediction, lastSync, and setLastSync
+  from the shared context.
+- Does not issue a request merely because the route loaded.
+- Displays fixed aircraft and flight labels, and values from prediction state
+  when it exists.
+- Shows the Predict button and an Open Digital Twin link.
+
+When Predict is clicked:
+- handlePredict calls runPrediction().
+- On a non-null result it updates lastSync with the local time.
+- StateBanner presents loading/error state.
+- Summary cards display health, RUL, risk, and last sync as available.
+
+2. DIGITAL TWIN - DigitalTwinPage in App.jsx lines 126-145
+
+Purpose:
+- Focus on one depicted aircraft and its engine visualization.
+
+On route entry:
+- Reads shared prediction state.
+- Creates selectedEngine state initialized to "Engine 1".
+- Derives the latest sensor values from prediction.sensor_data with
+  getLatestSensors. If no prediction exists, sensors are null.
+- Does not make an API request on route entry.
+
+Components:
+- PageHeading.
+- AircraftDigitalTwinPanel, which draws an SVG aircraft and clickable engine
+  elements, then shows engine metrics.
+- The Engine 1/Engine 2 SVG elements change the selected visual and engine
+  number label. The code uses the same prediction/sensor sequence for either
+  selection; it does not fetch another engine's data.
+
+Metrics include temperature, pressure, fuel flow, fan/core speed, oil
+temperature, vibration, air flow, component health, RUL, and failure
+probability. Before prediction, several displayed numbers use zero fallbacks
+inside AircraftDigitalTwinPanel.
+
+3. LIVE TELEMETRY - TelemetryPage in App.jsx lines 148-171
+
+Purpose:
+- Show only sensor charts.
+
+On route entry:
+- Reads shared prediction.
+- useMemo calls makeTrendData when prediction changes.
+- Does not issue its own API request.
+- With no sensor sequence it displays an empty-state message.
+- With data it renders seven TrendChart components: temperature, pressure, fuel
+  flow, fan speed, oil temperature, vibration, and core speed.
+
+TrendChart uses Recharts ResponsiveContainer, LineChart, Line, axes, grid, and
+tooltip. It plots the selected dataKey against the sequence cycle counter.
+
+4. AI PREDICTION - PredictionPage in App.jsx lines 174-218
+
+Purpose:
+- Run the existing prediction request and present the returned assessment.
+
+On route entry:
+- Reads shared prediction/loading/error/lastSync state.
+- Does not call the API by itself.
+- If prediction exists, displays aircraft and engine labels, sensor sequence
+  length as Current cycle, RUL, failure probability, confidence, health status,
+  recommendation, last sync, and some latest engine readings.
+- If no prediction exists, shows the "Run prediction" button.
+
+When either Predict button is used:
+- Both the heading button and empty-state button call the same handlePredict.
+- The handler calls shared runPrediction and updates lastSync on success.
+
+5. MAINTENANCE - MaintenancePage in App.jsx lines 221-257
+
+Purpose:
+- Present a maintenance action from the current shared prediction.
+
+On route entry:
+- Reads prediction and lastSync only; no API call is initiated.
+- Priority is prediction.risk_level.
+- Recommendation is prediction.maintenance_recommendation.
+- The affected-component label is selected by simple string matching:
+  recommendation containing "compressor" gives Compressor, containing "fan"
+  gives Fan assembly, otherwise Engine system.
+- Downtime and schedule are UI-side labels based on status, not backend fields.
+- Previous repairs explicitly displays that no repair history is included.
+- Timeline describes assessment/review/scheduling; it is not backed by a
+  maintenance-history endpoint or database.
+
+6. SETTINGS - SettingsPage in App.jsx lines 260-301
+
+Purpose:
+- Show connectivity and static display/configuration labels.
+
+State:
+- backend begins as { checking: true, online: false, model: false, message:
+  "Checking service…" }.
+- useEffect calls fetch("http://127.0.0.1:8000/health") on page mount.
+- A successful HTTP response sets Online/Connected and derives the "model"
+  indicator from known response field patterns. Current backend /health returns
+  backend="healthy" and TensorFlow version, so the frontend treats it as ready.
+- A network failure sets status to Unavailable/Offline.
+- Simulation Mode and Theme are fixed display strings, not configurable
+  persisted settings.
+
+The Settings request uses the browser fetch API directly, not the Axios
+apiClient.
+
+===============================================================================
+PART 4 - USER NAVIGATION AND PAGE LIFECYCLE
+===============================================================================
+
+OPENING LOCALHOST
+
+Browser navigates to http://localhost:5173/
+  |
+  v
+Vite serves frontend/index.html
+  |
+  v
+index.html loads /src/main.jsx and provides #root
+  |
+  v
+main.jsx renders <React.StrictMode><App /></React.StrictMode>
+  |
+  v
+App.jsx creates BrowserRouter and AppLayout
+  |
+  +--> AppLayout creates one shared usePrediction instance
+  +--> Persistent sidebar renders six NavLinks
+  +--> React Router matches "/" to DashboardPage
+  |
+  v
+Dashboard reads shared state; no initial backend call
+  |
+  +--> Predict click -> usePrediction.runPrediction -> Axios POST /predict
+  +--> Open Digital Twin -> route changes, no request
+
+NAVIGATION PATHS
+
+Dashboard -> Digital Twin
+- Sidebar NavLink "/digital-twin" or Dashboard's Open Digital Twin link.
+- React Router selects DigitalTwinPage; AppLayout and its provider remain
+  mounted, so the shared prediction result is retained while moving routes.
+- No request is made just for route navigation.
+
+Dashboard -> Live Telemetry
+- Sidebar NavLink "/telemetry".
+- TelemetryPage maps existing shared sensor_data to chart points.
+- Before the first successful result, it displays an empty state.
+- No telemetry endpoint or polling timer exists in the current code.
+
+Dashboard -> AI Prediction
+- Sidebar NavLink "/prediction".
+- Existing shared result is displayed if available; otherwise the run button is
+  displayed. Route entry alone does not call /predict.
+- The user must click Predict/Run prediction to submit a request.
+
+Dashboard -> Maintenance
+- Sidebar NavLink "/maintenance".
+- Page reads existing shared result and formats action/priority/schedule.
+- No repair-history API or maintenance request exists.
+
+Dashboard -> Settings
+- Sidebar NavLink "/settings".
+- SettingsPage mounts and calls GET /health.
+- The refresh button reloads the document, which repeats app/page startup and
+  the health check when Settings is mounted again.
+
+Any unknown path
+- The catch-all route in App.jsx redirects to "/".
+
+===============================================================================
+PART 5 - BUTTONS AND INTERACTIVE CONTROLS
+===============================================================================
+
+1. DASHBOARD "PREDICT"
+
+Location:
+- App.jsx DashboardPage, button around line 104.
+
+Function chain:
+- Click -> DashboardPage.handlePredict.
+- handlePredict -> usePrediction.runPrediction.
+- runPrediction -> predictAircraftHealth(undefined).
+- predictAircraftHealth -> apiClient.post("/predict").
+- After response, usePrediction calls simulateEnginePrediction(result).
+- The transformed result is stored in prediction state.
+- The handler then updates lastSync if the result is non-null.
+
+Request:
+- No explicit sensor_data is passed by this button.
+- Axios sends POST http://127.0.0.1:8000/predict with no JSON body.
+- Backend uses its sensor simulator.
+
+UI update:
+- Button is disabled and label changes to Analyzing while loading.
+- StateBanner displays a loading notice or error.
+- Dashboard summary cards update from shared prediction state.
+
+2. DASHBOARD "OPEN DIGITAL TWIN"
+
+Location:
+- App.jsx DashboardPage, NavLink around line 120.
+
+Function chain:
+- React Router navigation to /digital-twin.
+- It does not call a function that sends an API request.
+- Shared state remains available in AppLayout's PredictionContext.
+
+3. SIDEBAR NAVIGATION ITEMS
+
+Location:
+- App.jsx AppLayout, nav list around lines 314-327.
+
+Items:
+- Dashboard, Digital Twin, Live Telemetry, AI Prediction, Maintenance, Settings.
+- Each is a React Router NavLink. It changes the URL/page without a full
+  document navigation.
+- Settings causes GET /health because SettingsPage mounts. Other routes do not
+  make a route-entry API call.
+
+4. DIGITAL TWIN ENGINE SELECTOR
+
+Location:
+- AircraftDigitalTwinPanel.jsx, SVG engine groups around lines 102-143;
+  selectedEngine state is in App.jsx DigitalTwinPage around line 128.
+
+Function chain:
+- Click/Enter/Space on an SVG engine group -> onSelectEngine(engine.id).
+- That calls setSelectedEngine in DigitalTwinPage.
+- The SVG highlight and Engine 1/Engine 2 detail heading change.
+- No HTTP request is sent. The same sensor values and prediction remain in use.
+
+5. AI PREDICTION PAGE "PREDICT"
+
+Location:
+- App.jsx PredictionPage heading action around line 189.
+
+Function chain:
+- Calls the local handlePredict in PredictionPage.
+- It then follows the same shared hook/service/Axios/backend path as Dashboard
+  Predict.
+- The handler sets lastSync if runPrediction returns a result.
+
+6. AI PREDICTION PAGE "RUN PREDICTION"
+
+Location:
+- App.jsx PredictionPage empty state around line 215.
+
+Function chain:
+- Same handlePredict function as the heading button.
+- Same POST /predict request and shared state update.
+
+7. SETTINGS "REFRESH STATUS"
+
+Location:
+- App.jsx SettingsPage around line 296.
+
+Function:
+- Calls window.location.reload().
+- This reloads the frontend document; it does not invoke a dedicated refresh
+  handler or API function directly.
+- Once Settings mounts again, useEffect fetches GET /health.
+
+8. CHART INTERACTION
+
+- TrendChart uses Recharts and supplies axis/tooltip interaction.
+- It has no application button handler and does not send an API request.
+
+There are no maintenance action buttons in the current Maintenance page, and
+the current Live Telemetry page has no control buttons.
+
+===============================================================================
+PART 6 - API FLOW AND JSON CONTRACT
+===============================================================================
+
+BASE URL AND CLIENT
+
+frontend/src/api/client.js sets:
+- baseURL: http://127.0.0.1:8000
+- timeout: 20,000 milliseconds
+- Content-Type: application/json
+
+The Axios client is used by predictionService.js. Settings uses fetch directly.
+
+ENDPOINT 1: GET /
+
+Backend:
+- routes.py read_root(), lines 43-46.
+
+Request:
+- HTTP GET http://127.0.0.1:8000/
+- No request body.
+
+Response body:
+{
+  "status": "running",
+  "model_loaded": true
+}
+
+This endpoint is not called by current frontend code. Its model_loaded value is
+hard-coded in read_root; successful service startup separately requires the
+startup model load to have succeeded.
+
+ENDPOINT 2: GET /health
+
+Backend:
+- routes.py health_check(), lines 49-52.
+
+Request:
+- HTTP GET http://127.0.0.1:8000/health
+- No request body.
+
+Response body from the current source:
+{
+  "backend": "healthy",
+  "tensorflow": "<installed TensorFlow version>"
+}
+
+Frontend:
+- SettingsPage calls this with fetch on route mount.
+- It uses the HTTP status plus response fields to render Backend, Model, and
+  API status. The backend source does not return a dedicated model_loaded field
+  from this endpoint.
+
+ENDPOINT 3: POST /predict
+
+Backend:
+- routes.py predict(), lines 55-87.
+- Request model PredictRequest and output model PredictionResponse are in
+  schemas.py.
+
+Current browser button request:
+- predictAircraftHealth is called with no sensorData.
+- predictionService.js executes apiClient.post("/predict") without a body.
+- The request body is therefore absent; the schema allows an absent/None body.
+
+Optional explicit request body supported by the schema:
+{
+  "sensor_data": [
+    [
+      [18 numeric sensor values for timestep 1],
+      [18 numeric sensor values for timestep 2],
+      "...",
+      [18 numeric sensor values for timestep 30]
+    ]
+  ]
+}
+
+The shape is (1, 30, 18). The schema rejects wrong batch size, wrong number of
+timesteps, wrong number of features, booleans/non-numeric values, and
+non-finite numbers. The current React buttons do not supply this body.
+
+Backend processing:
+1. Resolve cached model and scaler.
+2. If a valid sensor_data body is supplied, convert to a NumPy float32 array.
+3. Otherwise call backend/sensor_simulator.py get_sensor_sequence().
+4. Ensure/reshape to (1, 30, 18).
+5. Flatten to 30 rows of 18 features.
+6. Transform each feature row with scaler.transform.
+7. Restore model input shape (1, 30, 18).
+8. Call model.predict(..., verbose=0).
+9. Convert output[0][0] to predicted_rul.
+10. Classify RUL with determine_health.
+
+Exact response fields from PredictionResponse:
+{
+  "predicted_rul": <number>,
+  "health_status": "Healthy | Warning | Critical",
+  "risk_level": "Low | Medium | High",
+  "maintenance_recommendation": "<text>",
+  "sensor_data": [
+    [
+      [18 numeric sensor values for timestep 1],
+      "... exactly 30 timestep rows total ..."
+    ]
+  ]
+}
+
+Backend response does NOT define failure_probability or ai_confidence. Those
+fields are added by the frontend simulator after the response returns.
+
+HEALTH CLASSIFICATION
+
+routes.py determine_health(), lines 22-40:
+- predicted_rul > 100: Healthy, Low risk, routine monitoring recommendation.
+- predicted_rul >= 50 and <= 100: Warning, Medium risk, schedule inspection.
+- predicted_rul < 50: Critical, High risk, immediate maintenance action.
+
+ERROR RESPONSES
+
+- Invalid explicit body: FastAPI/Pydantic returns HTTP 422 validation details
+  before entering prediction logic.
+- Missing model/scaler during startup: load_artifacts raises; app startup fails
+  and Uvicorn does not become a healthy serving process.
+- Exception during inference: no custom route error handler is defined, so
+  FastAPI returns an HTTP 500 response.
+- Frontend network or HTTP error: usePrediction catches it, sets error state,
+  clears prediction, and ends loading. It prefers err.response.data.detail; if
+  there is no detail it shows a generic backend-unavailable message.
+
+===============================================================================
+PART 7 - BACKEND FLOW
+===============================================================================
+
+START COMMAND
+
+From the project root:
+
+  python -m uvicorn backend.app:app
+
+Uvicorn imports the module backend.app and selects its module-level app object.
+Since no --host or --port is provided, Uvicorn defaults to 127.0.0.1 and port
+8000. The backend/app.py __main__ block is not the normal entry path for this
+command; that block is used only if app.py itself is run as a script.
+
+BACKEND IMPORT AND STARTUP
+
+backend/app.py:
+- Imports FastAPI, CORS middleware, load_artifacts, and router.
+- Creates the FastAPI app with API metadata (lines 16-21).
+- Adds permissive CORS configuration (lines 23-30), allowing the separately
+  served frontend to make browser requests.
+- Registers startup_event (lines 33-35). FastAPI invokes it during application
+  startup and it calls load_artifacts().
+- Includes router (line 38).
+
+Exact startup chain:
+
+Uvicorn
+  |
+  v
+imports backend.app:app
+  |
+  v
+FastAPI constructs app and registers middleware/routes/events
+  |
+  v
+startup_event()
+  |
+  v
+model_loader.load_artifacts()
+  |-- tf.keras.models.load_model(outputs/models/baseline_lstm_model.keras)
+  `-- pickle.load(outputs/models/scaler.pkl)
+  |
+  v
+startup succeeds; Uvicorn listens on port 8000
+
+ROUTES
+
+backend/routes.py:
+- APIRouter is the route collection included by app.py.
+- GET / is read_root().
+- GET /health is health_check().
+- POST /predict is predict().
+- determine_health() maps numeric RUL to status/risk/recommendation.
+
+schemas.py:
+- PredictRequest.sensor_data is optional.
+- If supplied, field_validator validates one batch, 30 timesteps, 18 values per
+  timestep, numeric and finite.
+- PredictionResponse declares exactly five backend response fields.
+- Pydantic/FastAPI uses these classes for parsing and response validation.
+
+model_loader.py:
+- PROJECT_ROOT is calculated relative to the file.
+- MODEL_PATH points to outputs/models/baseline_lstm_model.keras.
+- SCALER_PATH points to outputs/models/scaler.pkl.
+- _model and _scaler module-level variables cache loaded objects.
+- load_artifacts loads only when either cached value is missing.
+- get_model()/get_scaler() return the loaded values via load_artifacts.
+- In the regular server lifecycle the startup hook loads both before requests.
+
+sensor_simulator.py:
+- generate_sensor_data() creates a fresh NumPy float32 array of shape (1,30,18).
+- It uses a random degradation_level and a 30-position time axis.
+- Feature groups are filled with smooth thermal, vibration, pressure/airflow,
+  fuel/shaft, and other measurement curves.
+- read_real_sensor_data() is only a placeholder that currently calls the same
+  generated sensor function.
+- get_sensor_sequence() is the function the route currently uses; it returns
+  generate_sensor_data().
+- It does not read the NASA raw dataset or a physical aircraft sensor.
+
+INFERENCE LOCATION
+
+All inference is inside routes.py predict():
+- raw_features = sensor_sequence.reshape(-1, 18)
+- scaler.transform(raw_features)
+- model.predict(scaled_features, verbose=0)
+
+The backend sends back the original unscaled sensor_sequence as JSON along with
+predicted RUL and classification text.
+
+===============================================================================
+PART 8 - MACHINE-LEARNING WORKFLOW
+===============================================================================
+
+OFFLINE MODEL PREPARATION
+
+This section describes the offline development path represented by preprocessing
+scripts, training code, notebooks, and saved artifacts. It does not run as part
+of each browser request.
+
+1. NASA C-MAPSS RAW DATA
+
+The raw files live in MRO dataset/CMaps. They contain engine_id, cycle, three
+operational settings, and 21 sensor columns. load_dataset.py names those fields
+and looks first for dataset/CMAPSS/<filename>, then for
+MRO dataset/CMaps/<filename>.
+
+The current data reader main() loads train_FD001.txt, test_FD001.txt, and
+RUL_FD001.txt for inspection. EDA.ipynb explores engine durations, sensor
+distributions, relationships, and degradation trends.
+
+2. LOADING AND COLUMN NAMES
+
+load_cmapss_dataset() reads whitespace-separated input with no header, removes
+all-empty columns, verifies the expected 26 columns (2 IDs/cycle + 3 operating
+settings + 21 sensors), and assigns the standard names.
+
+Why:
+- Raw C-MAPSS text has no column headings.
+- Stable names allow later scripts to select engine/cycle/sensor columns.
+- Column-count checks stop a different file format from silently being
+  processed as standard FD001 data.
+
+3. CLEANING: CONSTANT SENSOR REMOVAL
+
+clean_data.py removes:
+sensor_1, sensor_5, sensor_10, sensor_16, sensor_18, sensor_19.
+
+It applies the same list to train and test files and writes:
+- dataset/processed/train_clean.csv
+- dataset/processed/test_clean.csv
+
+Why:
+- A constant feature contains no variation to help distinguish degradation
+  states and can add redundant/no-information columns.
+- Keeping the train/test feature columns consistent matters for later scaling
+  and inference.
+
+After removal, there are three operational settings and 15 sensors, or 18
+features, in addition to engine_id and cycle.
+
+4. RUL LABEL GENERATION
+
+generate_rul.py loads train_clean.csv and calculates for each row:
+
+  RUL = max(cycle for that engine) - current cycle
+
+The final observed row of each training engine therefore receives RUL 0.
+The output is dataset/processed/train_with_rul.csv.
+
+Why:
+- A supervised regression model needs a numeric target to learn.
+- The training trajectories end at the simulated failure point, so the distance
+  from current cycle to final cycle acts as the label.
+
+The current code uses this linear per-engine label. No capped-RUL formula is
+applied here.
+
+5. FEATURE SCALING
+
+Existing artifacts:
+- dataset/processed/train_scaled.csv
+- dataset/processed/test_scaled.csv
+- outputs/models/scaler.pkl
+
+Inference explicitly transforms each 18-feature timestep with this serialized
+scaler before calling the model. Scaling places different-valued sensors into
+the feature coordinate system expected by training and inference.
+
+Source-code boundary:
+- preprocessing/scale_features.py is empty in this workspace.
+- No checked-in active Python source in that file documents the fit/transform/
+  save procedure that produced the current scaled CSVs and scaler.pkl.
+- Therefore this guide can establish that scaled artifacts exist and are used,
+  but cannot reliably state from current source exactly how the scaler was fit.
+
+6. WINDOW/SEQUENCE CREATION
+
+create_sequences.py expects train_scaled.csv and sets WINDOW_SIZE = 30.
+It excludes engine_id, cycle, and RUL from model features, leaving 18 columns.
+For each engine independently, it sorts rows by cycle and creates every
+contiguous window of 30 cycles. The label is the RUL of the final row in that
+window.
+
+Example:
+- cycles 1-30 -> target is RUL at cycle 30
+- cycles 2-31 -> target is RUL at cycle 31
+
+Why:
+- An LSTM consumes ordered sequences and learns time-dependent patterns.
+- Creating groups per engine prevents windows from accidentally crossing from
+  one engine into another.
+
+The script saves:
+- outputs/data/X_train.npy: shape conceptually (samples, 30, 18)
+- outputs/data/y_train.npy: one numeric RUL target per sequence
+
+7. TRAIN / VALIDATION SPLIT
+
+train_baseline.py uses scikit-learn train_test_split on X_train and y_train:
+- test_size=0.2
+- random_state=42
+
+The arrays saved as X_val.npy/y_val.npy are the 20% validation portion.
+Training runs on the other 80%.
+
+Why:
+- Validation measures model behavior on sequences withheld from gradient
+  updates and is used by early stopping.
+- The current script's split is over generated windows, not a split by engine.
+- The C-MAPSS test CSVs are not used by train_baseline.py.
+
+8. LSTM MODEL
+
+train_baseline.py defines a Sequential Keras model:
+- Input sequence shape: (30,18)
+- LSTM(64)
+- Dense(32, activation="relu")
+- Dense(1), regression output
+
+Compilation:
+- Adam optimizer
+- Mean squared error loss
+- Mean absolute error metric
+
+Why:
+- An LSTM processes ordered timesteps and can learn temporal patterns in
+  sensor trajectories.
+- A single numeric output is appropriate for the code's RUL regression target.
+- MSE is the training objective; MAE is tracked as an interpretable error
+  metric.
+
+9. TRAINING AND EARLY STOPPING
+
+model.fit uses:
+- Up to 100 epochs
+- batch_size=64
+- validation_data=(X_val,y_val)
+- EarlyStopping on val_loss with patience=10 and restore_best_weights=True
+
+Why:
+- Batch training updates model weights from groups of sequences.
+- Validation loss monitors generalization on the held-out split.
+- Early stopping ends training when validation loss does not improve for the
+  configured patience and restores the best observed weights.
+
+10. SAVED MODEL AND HISTORY
+
+train_baseline.py writes:
+- outputs/models/baseline_lstm_model.keras
+- outputs/models/lstm_training_history.pkl
+- outputs/data/X_val.npy
+- outputs/data/y_val.npy
+
+The backend loads the .keras model and scaler.pkl at startup, not by retraining.
+
+11. EVALUATION OUTPUTS
+
+Model_Evaluation.ipynb uses saved model and validation arrays to compute and
+visualize predictions. outputs/evaluation/summary.txt reports:
+- MAE: 4.457733
+- RMSE: 6.034144
+- Validation samples: 3547
+- Model path: outputs/models/baseline_lstm_model.keras
+
+Other outputs include evaluation_metrics.csv, prediction_results.csv,
+best_predictions.csv, worst_predictions.csv, and PNG plots.
+
+The report in outputs/reports/Baseline_LSTM_Results_Summary.md still has
+placeholder values in its metric table; summary.txt has numeric values.
+
+===============================================================================
+PART 9 - ONE COMPLETE PREDICTION DATA PATH
+===============================================================================
+
+OFFLINE TRAINING PATH (HAPPENS BEFORE SERVING)
+
+MRO dataset/CMaps/train_FD001.txt
+  |
+  v
+load_dataset.py: load whitespace rows and name columns
+  |
+  v
+clean_data.py: remove six constant sensors
+  |
+  v
+dataset/processed/train_clean.csv
+  |
+  v
+generate_rul.py: per-engine max cycle minus current cycle
+  |
+  v
+dataset/processed/train_with_rul.csv
+  |
+  v
+existing scaled artifacts + outputs/models/scaler.pkl
+  |
+  v
+create_sequences.py: 30 timesteps x 18 features; RUL target at window end
+  |
+  v
+outputs/data/X_train.npy and y_train.npy
+  |
+  v
+train_baseline.py: split, train LSTM, validate, save
+  |
+  v
+outputs/models/baseline_lstm_model.keras
+
+The scaling source is not present in the current preprocessing/scale_features.py
+file, even though scaled CSVs and scaler.pkl exist.
+
+RUNTIME API REQUEST PATH (WHEN USER CLICKS PREDICT)
+
+Dashboard/AI Prediction button
+  |
+  v
+App.jsx page handler -> usePrediction.runPrediction()
+  |
+  v
+predictionService.predictAircraftHealth(undefined)
+  |
+  v
+Axios POST http://127.0.0.1:8000/predict (no request body)
+  |
+  v
+backend/routes.py predict(payload=None)
+  |
+  v
+backend/sensor_simulator.py get_sensor_sequence()
+  |
+  v
+generated array shape (1,30,18)
+  |
+  v
+model_loader.get_scaler() -> scaler.transform()
+  |
+  v
+model_loader.get_model() -> model.predict()
+  |
+  v
+backend/routes.py returns five response fields
+  |
+  v
+Axios response.data
+  |
+  v
+frontend usePrediction calls simulateEnginePrediction(result)
+  |
+  v
+random browser-side metrics overwrite backend RUL/status/risk/
+recommendation/sensor_data and add confidence/failure probability
+  |
+  v
+setPrediction() shared React state
+  |
+  +--> Dashboard summary cards
+  +--> Digital Twin sensor values and engine status
+  +--> Live Telemetry chart points
+  +--> AI Prediction assessment
+  `--> Maintenance recommendation/status-derived planning
+
+CRITICAL DATA INTERPRETATION
+
+The runtime API path really does call TensorFlow inference. However, the current
+frontend then overwrites the backend's predicted fields in
+simulateEnginePrediction(). The displayed UI is thus a simulated client-side
+presentation seeded by the response object, rather than a faithful display of
+the backend model's RUL/status/recommendation. The dataset itself is not sent
+from the browser and is not read by the API request.
+
+===============================================================================
+PART 10 - MAJOR FILE RELATIONSHIPS AND DEPENDENCY DIAGRAMS
+===============================================================================
+
+FRONTEND IMPORT / CALL TREE
+
+frontend/index.html
+  `-- loads frontend/src/main.jsx
+       |-- imports frontend/src/App.jsx
+       `-- imports frontend/src/styles.css
+
+frontend/src/App.jsx
+  |-- imports react-router-dom
+  |-- imports ./hooks/usePrediction
+  |    |-- imports ../services/predictionService
+  |    |    `-- imports ../api/client.js (Axios)
+  |    `-- imports ../simulations/engineSimulation.js
+  |-- imports ./components/AircraftDigitalTwinPanel.jsx
+  `-- imports ./components/TrendChart.jsx
+
+App.jsx -> current routes:
+  DashboardPage
+    `-- shared usePrediction context; dashboard button calls runPrediction
+  DigitalTwinPage
+    `-- AircraftDigitalTwinPanel
+  TelemetryPage
+    |-- makeTrendData()
+    `-- TrendChart (Recharts)
+  PredictionPage
+    `-- shared usePrediction context; button calls runPrediction
+  MaintenancePage
+    `-- reads shared result; no API call
+  SettingsPage
+    `-- browser fetch GET /health
+
+BACKEND IMPORT / CALL TREE
+
+python -m uvicorn backend.app:app
+  `-- backend/app.py
+       |-- startup_event()
+       |    `-- backend/model_loader.py: load_artifacts()
+       |         |-- loads outputs/models/baseline_lstm_model.keras
+       |         `-- loads outputs/models/scaler.pkl
+       `-- includes backend/routes.py router
+            |-- schemas.py: PredictRequest / PredictionResponse
+            |-- model_loader.py: get_model / get_scaler
+            `-- sensor_simulator.py: get_sensor_sequence
+
+routes.py predict()
+  -> optional request validation by schemas.py
+  -> simulator if no payload
+  -> cached scaler
+  -> cached model inference
+  -> determine_health()
+  -> response validated/serialized as PredictionResponse
+
+OFFLINE ML FILE TREE
+
+MRO dataset/CMaps/train_FD001.txt
+  -> preprocessing/load_dataset.py
+  -> preprocessing/clean_data.py
+  -> dataset/processed/train_clean.csv
+  -> preprocessing/generate_rul.py
+  -> dataset/processed/train_with_rul.csv
+  -> dataset/processed/train_scaled.csv (producer code not present in empty
+     scale_features.py)
+  -> preprocessing/create_sequences.py
+  -> outputs/data/X_train.npy, y_train.npy
+  -> train_baseline.py
+  -> outputs/models/baseline_lstm_model.keras
+  -> backend/model_loader.py
+
+The notebooks provide interactive analysis/evaluation around this flow. They
+are not imported by the runtime backend or React app.
+
+KEY RETURNS AND DEPENDENCIES
+
+- load_cmapss_dataset(filename) -> pandas DataFrame with named C-MAPSS columns.
+  clean_data.py and notebooks depend on this format.
+- remove_constant_sensors(df) -> cleaned DataFrame plus removed-column list.
+  The paired cleaner saves train_clean/test_clean.
+- compute_rul_for_engine(df) -> copied DataFrame with RUL column.
+  create_sequences.py expects this target to exist in the scaled training data.
+- generate_sequences(df) -> X and y NumPy arrays.
+  train_baseline.py expects these arrays at fixed output paths.
+- load_artifacts() -> cached (Keras model, scaler).
+  app startup and route access depend on those persisted assets.
+- get_sensor_sequence() -> NumPy array (1,30,18).
+  routes.predict uses it only when request sensor_data is absent.
+- predictAircraftHealth(sensorData) -> Axios response.data.
+  usePrediction consumes it and passes the result into the frontend simulation.
+- runPrediction(sensorData) -> transformed simulated object or null.
+  All routed pages read it through PredictionContext.
+
+===============================================================================
+PART 11 - PROJECT EXECUTION AND PORTS
+===============================================================================
+
+FRONTEND: npm run dev
+
+Run inside frontend/:
+1. npm resolves the "dev" script in frontend/package.json.
+2. Vite starts with frontend/vite.config.js.
+3. Vite binds to 0.0.0.0:5173 as configured.
+4. Browser accesses http://localhost:5173.
+5. Vite serves index.html and transforms the React source modules as requested.
+6. Browser fetches backend data only when frontend logic explicitly performs
+   fetch or Axios. Vite is a frontend dev server, not the API server.
+
+BACKEND: python -m uvicorn backend.app:app
+
+Run from the project root with the project's backend-capable Python environment:
+1. Python starts the Uvicorn module.
+2. Uvicorn imports backend.app and selects app.
+3. FastAPI invokes startup_event and loads model/scaler files.
+4. Uvicorn listens on the default 127.0.0.1:8000.
+5. The browser's Axios requests and Settings fetch communicate with that port.
+
+The exact command above is local-loopback by Uvicorn defaults. The separate
+start_project.py launcher opens new PowerShell windows and uses --reload for
+the backend; its frontend command is npm run dev from frontend/. Vite's own
+config binds its dev server to all local interfaces.
+
+PORTS
+
+- 5173: Vite frontend.
+- 8000: FastAPI/Uvicorn backend.
+
+COMMUNICATION
+
+React runs in the browser, not in the backend process. It sends HTTP requests
+to the explicit API URL in api/client.js. FastAPI's CORS middleware is enabled
+in backend/app.py so browsers may make cross-origin requests from the frontend
+origin. The backend does not serve the React bundle.
+
+===============================================================================
+PART 12 - REACT STATE MANAGEMENT
+===============================================================================
+
+GLOBAL PREDICTION STATE
+
+Owner:
+- usePrediction() is called once inside AppLayout (App.jsx around lines 304-307).
+- AppLayout wraps Routes with PredictionContext.Provider.
+- The provider remains mounted as route content changes, so state is shared
+  from Dashboard to Digital Twin, Telemetry, Prediction, and Maintenance.
+
+States in frontend/src/hooks/usePrediction.js:
+
+loading
+- Initial value false.
+- runPrediction sets true before the request and false in finally.
+- Displayed through disabled/renamed Predict buttons and StateBanner.
+
+error
+- Initial value empty string.
+- runPrediction clears it before the request.
+- On a thrown API/service error, it stores response detail or a generic
+  backend-unavailable message.
+- Displayed by StateBanner on Dashboard and Prediction pages.
+
+prediction
+- Initial value null.
+- On success it stores simulateEnginePrediction(result), not the raw API
+  response.
+- On error it is set back to null.
+- Read by all main pages through context; written by the hook.
+
+setPrediction
+- Returned by the hook, though current routed pages do not directly call it.
+- The hook itself uses it on success/error.
+
+runPrediction
+- useCallback function returned by the hook.
+- Makes request, transforms response, updates state, returns result or null.
+
+LAST SYNC STATE
+
+Owner:
+- AppLayout in App.jsx, useState("") around line 306.
+- Passed through context.
+- Dashboard and Prediction handlers set it to local hour/minute after a
+  successful result.
+- Shown in the Dashboard card, AI Prediction footer, and Maintenance timeline.
+
+DIGITAL TWIN PAGE STATE
+
+selectedEngine
+- Created in DigitalTwinPage with useState("Engine 1").
+- Changed by clicking or keyboard activating the SVG engine.
+- Controls highlight and Engine 1/Engine 2 label; it does not alter the
+  underlying sensor sequence or call the backend.
+
+TELEMETRY PAGE DERIVED VALUE
+
+data
+- Not useState.
+- useMemo derives chart rows from shared prediction and recomputes when the
+  prediction object changes.
+
+SETTINGS PAGE STATE
+
+backend
+- Created with useState as a checking/offline initial object.
+- SettingsPage useEffect sends GET /health.
+- Successful HTTP response updates checking/online/model/message.
+- Fetch failure sets offline/unavailable values.
+- Rendered as Backend status, Model status, and API status.
+
+OTHER STATE
+
+- Current App.jsx has no data state for maintenance history or saved settings.
+- Flight status, theme, simulation mode, aircraft label, maintenance schedule,
+  and estimated downtime are literals or derived display values.
+- The legacy DashboardPage.jsx has its own independent state and hook instance,
+  but it is not mounted by current App.jsx routes and therefore is not part of
+  active routed app state.
+
+===============================================================================
+PART 13 - ERROR FLOW
+===============================================================================
+
+BACKEND IS DOWN
+
+Prediction:
+- Axios POST fails to connect or times out after 20 seconds.
+- usePrediction catches the exception.
+- It sets error to the generic message if no response detail exists, clears
+  prediction to null, and sets loading false in finally.
+- Dashboard/AI Prediction show StateBanner error.
+- Settings fetch catches its error and displays Backend Offline/API Unavailable.
+
+PREDICTION FAILS AFTER REQUEST REACHES BACKEND
+
+- An unhandled exception inside model inference or scaling becomes a server
+  error (normally HTTP 500).
+- Axios rejects the request.
+- usePrediction catches it and displays err.response.data.detail if present,
+  otherwise the generic message.
+- Prediction state is cleared to null.
+
+INVALID REQUEST BODY
+
+- If a caller supplies malformed sensor_data, Pydantic's field validator rejects
+  it before predict() runs, resulting in HTTP 422.
+- Current UI buttons send no request body, so this validation path is not
+  exercised by the normal browser button flow.
+
+MODEL OR SCALER LOAD FAILS
+
+- app.py calls load_artifacts() during startup.
+- load_artifacts has no exception-swallowing fallback.
+- A missing/corrupt/incompatible .keras model or scaler pickle raises during
+  startup, so the application does not complete startup and Uvicorn will not
+  serve normal requests.
+- If a later lazy load is attempted and fails, the request fails; no alternate
+  model or fake-success response is supplied by backend code.
+
+HEALTH RESPONSE IS NOT SUCCESSFUL
+
+- Settings checks response.ok. A non-2xx response displays HTTP <status> and
+  shows Backend Offline.
+- If JSON parsing fails, the Settings code falls back to an empty object, while
+  an otherwise-OK HTTP response still displays Connected and model status as
+  unavailable unless the expected health fields exist.
+
+===============================================================================
+PART 14 - COMPLETE SYSTEM FLOW
+===============================================================================
+
+MODEL PREPARATION AND SERVING
+
+NASA C-MAPSS FD001 raw training file
+  |
+  v
+Load whitespace data and assign engine/cycle/settings/sensor names
+  |
+  v
+Remove six constant sensors
+  |
+  v
+Calculate per-row RUL = engine maximum cycle - current cycle
+  |
+  v
+Use available scaled CSV/scaler artifacts
+  |
+  v
+Create per-engine 30-cycle windows with 18 features
+  |
+  v
+Split sequence arrays into training and validation sets
+  |
+  v
+Train LSTM(64) -> Dense(32, ReLU) -> Dense(1)
+  |
+  v
+Save .keras model, scaler.pkl, training history, and evaluation artifacts
+  |
+  v
+Uvicorn starts FastAPI; startup loads saved model and scaler
+
+ONE CURRENT BROWSER PREDICTION
+
+User opens http://localhost:5173
+  |
+  v
+Vite serves index.html -> main.jsx mounts App
+  |
+  v
+BrowserRouter selects Dashboard; AppLayout shares usePrediction state
+  |
+  v
+User clicks Predict
+  |
+  v
+Page handler -> runPrediction()
+  |
+  v
+predictionService -> Axios POST http://127.0.0.1:8000/predict
+  |
+  v
+No body supplied -> Pydantic accepts None
+  |
+  v
+FastAPI route asks sensor_simulator for (1,30,18)
+  |
+  v
+scaler transforms 18 features per timestep
+  |
+  v
+TensorFlow model predicts RUL
+  |
+  v
+Backend applies RUL thresholds and serializes five response fields
+  |
+  v
+Axios resolves response.data
+  |
+  v
+usePrediction passes response through browser-side random simulation
+  |
+  v
+setPrediction updates shared React context; setLastSync records local time
+  |
+  +--> Dashboard renders overview values
+  +--> Digital Twin renders aircraft and sensor panel
+  +--> Live Telemetry renders seven charts
+  +--> AI Prediction renders current assessment
+  `--> Maintenance renders recommendation and derived schedule
+
+===============================================================================
+FILE AND SYMBOL QUICK REFERENCE
+===============================================================================
+
+Backend:
+- backend/app.py: FastAPI app creation, CORS, startup, router.
+- backend/routes.py: determine_health, read_root, health_check, predict.
+- backend/schemas.py: PredictRequest, validate_sensor_data, PredictionResponse.
+- backend/model_loader.py: load_artifacts, get_model, get_scaler.
+- backend/sensor_simulator.py: generate_sensor_data, read_real_sensor_data,
+  get_sensor_sequence.
+
+Preprocessing and model:
+- preprocessing/load_dataset.py: find_dataset_file, load_cmapss_dataset,
+  load_rul_dataset, summaries, main.
+- preprocessing/clean_data.py: remove_constant_sensors,
+  clean_dataset_pair, save_cleaned_dataset, main.
+- preprocessing/generate_rul.py: load_clean_dataset,
+  compute_rul_for_engine, save_dataset, main.
+- preprocessing/scale_features.py: empty in current workspace.
+- preprocessing/create_sequences.py: get_feature_columns,
+  build_sequences_for_engine, generate_sequences, main.
+- train_baseline.py: train_test_split, Keras model fit, model/history saves.
+
+Frontend:
+- frontend/src/main.jsx: React root mount.
+- frontend/src/App.jsx: PredictionContext, pages, sidebar, routes, status fetch.
+- frontend/src/hooks/usePrediction.js: loading/error/prediction request state.
+- frontend/src/services/predictionService.js: normalizeSensorData,
+  predictAircraftHealth.
+- frontend/src/api/client.js: Axios base URL/configuration.
+- frontend/src/simulations/engineSimulation.js: simulateEnginePrediction and
+  client-generated mock sensor/status data.
+- frontend/src/simulations/operationsData.js: older randomized dashboard data.
+- frontend/src/components/AircraftDigitalTwinPanel.jsx: SVG twin and metrics.
+- frontend/src/components/TrendChart.jsx: Recharts visualization.
+- frontend/src/pages/DashboardPage.jsx: older dashboard, currently unrouted.
+
+END OF GUIDE
